@@ -14,15 +14,6 @@ if ( ! defined( 'ABSPATH' ) ) {
 class CCIF_Iran_Checkout_Rebuild {
 
     private $order_notes_field = [];
-    private $custom_billing_fields = [
-        'billing_person_type',
-        'billing_national_code',
-        'billing_company_name',
-        'billing_economic_code',
-        'billing_agent_first_name',
-        'billing_agent_last_name',
-        'billing_invoice_request'
-    ];
 
     public function __construct() {
         // Override the default billing form rendering with our custom layout
@@ -38,44 +29,88 @@ class CCIF_Iran_Checkout_Rebuild {
         // Modify field arguments, e.g., to remove '(optional)' text
         add_filter( 'woocommerce_form_field_args', [ $this, 'remove_optional_text' ], 10, 3 );
 
-        // Save custom fields to user meta
-        add_action( 'woocommerce_checkout_update_user_meta', [ $this, 'save_custom_fields_to_user_meta' ], 10, 2 );
-
-        // Pre-populate custom fields from user meta
-        add_filter( 'woocommerce_checkout_get_value', [ $this, 'get_custom_field_value_from_user_meta' ], 10, 2 );
-
         // Enqueue scripts and styles
         add_action( 'wp_enqueue_scripts', [ $this, 'enqueue_assets' ] );
+
+        // Save custom fields to order meta
+        add_action( 'woocommerce_checkout_create_order', [ $this, 'save_custom_fields_to_order' ], 10, 2 );
+
+        // Display custom fields in the admin order view
+        add_action( 'woocommerce_admin_order_data_after_billing_address', [ $this, 'display_custom_fields_in_admin_order' ] );
     }
 
-    public function save_custom_fields_to_user_meta( $customer_id, $posted_data ) {
-        if ( ! $customer_id ) {
-            return; // Only for logged-in users
+    public function save_custom_fields_to_order( $order, $data ) {
+        // Save common custom fields
+        if ( isset( $data['billing_invoice_request'] ) ) {
+            $order->update_meta_data( '_billing_invoice_request', 'yes' );
+        } else {
+            $order->update_meta_data( '_billing_invoice_request', 'no' );
         }
 
-        foreach ( $this->custom_billing_fields as $field_key ) {
-            if ( isset( $posted_data[ $field_key ] ) ) {
-                $value = sanitize_text_field( $posted_data[ $field_key ] );
-                update_user_meta( $customer_id, $field_key, $value );
+        if ( ! empty( $data['billing_person_type'] ) ) {
+            $person_type = $data['billing_person_type'];
+            $order->update_meta_data( '_billing_person_type', $person_type );
+
+            if ( $person_type === 'real' ) {
+                if ( ! empty( $data['billing_national_code'] ) ) {
+                    $order->update_meta_data( '_billing_national_code', $data['billing_national_code'] );
+                }
+            } elseif ( $person_type === 'legal' ) {
+                if ( ! empty( $data['billing_company_name'] ) ) {
+                    $order->set_billing_company( $data['billing_company_name'] );
+                }
+
+                // Overwrite first/last name with agent's name for legal entities
+                if ( ! empty( $data['billing_agent_first_name'] ) ) {
+                    $order->set_billing_first_name( $data['billing_agent_first_name'] );
+                } else {
+                    $order->set_billing_first_name( '' ); // Clear it if empty
+                }
+
+                if ( ! empty( $data['billing_agent_last_name'] ) ) {
+                    $order->set_billing_last_name( $data['billing_agent_last_name'] );
+                } else {
+                    $order->set_billing_last_name( '' ); // Clear it if empty
+                }
+
+                if ( ! empty( $data['billing_economic_code'] ) ) {
+                    $order->update_meta_data( '_billing_economic_code', $data['billing_economic_code'] );
+                }
             }
         }
     }
 
-    public function get_custom_field_value_from_user_meta( $value, $key ) {
-        // If there's already a value (e.g., from a failed submission), don't override it.
-        if ( ! empty( $value ) ) {
-            return $value;
+    public function display_custom_fields_in_admin_order( $order ) {
+        echo '<div class="order_data_column" style="margin-right: 20px;">'; // Added some margin for spacing
+        echo '<h4>' . __( 'اطلاعات تکمیلی خریدار', 'ccif-iran-checkout' ) . '</h4>';
+
+        // Get the custom meta data
+        $person_type = $order->get_meta('_billing_person_type');
+        $invoice_request = $order->get_meta('_billing_invoice_request');
+
+        // Display Invoice Request
+        echo '<p><strong>' . __( 'درخواست فاکتور رسمی:', 'ccif-iran-checkout' ) . '</strong> ' . ( $invoice_request === 'yes' ? 'بله' : 'خیر' ) . '</p>';
+
+        // Display Person Type
+        if ($person_type) {
+            $person_type_label = ($person_type === 'real') ? 'حقیقی' : 'حقوقی';
+            echo '<p><strong>' . __( 'نوع شخص:', 'ccif-iran-checkout' ) . '</strong> ' . $person_type_label . '</p>';
         }
 
-        // Check if the user is logged in and the key is one of our custom fields.
-        if ( is_user_logged_in() && in_array( $key, $this->custom_billing_fields ) ) {
-            $saved_value = get_user_meta( get_current_user_id(), $key, true );
-            if ( $saved_value ) {
-                return $saved_value;
+        // Display fields based on person type
+        if ( $person_type === 'real' ) {
+            $national_code = $order->get_meta('_billing_national_code');
+            if ( $national_code ) {
+                echo '<p><strong>' . __( 'کد ملی:', 'ccif-iran-checkout' ) . '</strong> ' . esc_html( $national_code ) . '</p>';
+            }
+        } elseif ( $person_type === 'legal' ) {
+            $economic_code = $order->get_meta('_billing_economic_code');
+            if ( $economic_code ) {
+                echo '<p><strong>' . __( 'شناسه ملی/اقتصادی:', 'ccif-iran-checkout' ) . '</strong> ' . esc_html( $economic_code ) . '</p>';
             }
         }
 
-        return $value;
+        echo '</div>';
     }
 
     public function move_order_notes_field( $fields ) {
